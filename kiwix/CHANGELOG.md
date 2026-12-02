@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.0
+
+- New option **require_network_storage** (off by default). Turn it on when the library lives on a network share: add Home Assistant network storage of the type *Share* named `kiwix`, so it is mounted as `/share/kiwix`. If the share is not mounted, new downloads and automatic updates are refused instead of filling Home Assistant's own disk, and the management page says so.
+- `sensor.kiwix_library` has a new `storage_ok` attribute.
+
 ## 1.12.0
 
 Sikkerhed (fra sikkerhedsreviewet uge 46):

@@ -59,6 +59,8 @@ SENSOR_ENTITY = "sensor.kiwix_library"
 USER_AGENT = "ha-addon-kiwix (+https://github.com/okristensen/ha-addon-kiwix)"
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SPACE_MARGIN = 1 << 30  # always keep 1 GiB free
+OPTIONS_FILE = Path(os.environ.get("KIWIX_OPTIONS_FILE", "/data/options.json"))
+STORAGE_ERROR = "Network storage is not mounted"
 FILENAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.zim")
 ZIM_NAME_RE = re.compile(r"(.+)_(\d{4}-\d{2})\.zim")
 INGRESS_PATH_RE = re.compile(r"/api/hassio_ingress/[A-Za-z0-9_-]+")
@@ -70,6 +72,44 @@ FORWARDED_HEADERS = {
     "accept", "accept-language", "if-modified-since", "if-none-match", "range",
     "referer", "user-agent",
 }
+
+
+
+def load_options():
+    """Read the app options that Home Assistant writes to /data/options.json."""
+    try:
+        data = json.loads(OPTIONS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# With this option on, the library folder must be a mount of its own (Home
+# Assistant network storage named after the folder). Without the mount the
+# folder is a plain directory on Home Assistant's own disk, and a download
+# would fill that disk instead of the network share.
+REQUIRE_NETWORK_STORAGE = load_options().get("require_network_storage") is True
+
+
+def storage_mounted():
+    try:
+        return os.path.ismount(LIBRARY_DIR)
+    except OSError:
+        return False
+
+
+def storage_ok():
+    return not REQUIRE_NETWORK_STORAGE or storage_mounted()
+
+
+def storage_state():
+    mounted = storage_mounted()
+    return {
+        "required": REQUIRE_NETWORK_STORAGE,
+        "mounted": mounted,
+        "ok": mounted or not REQUIRE_NETWORK_STORAGE,
+    }
+
 
 # Everything from a ZIM file (articles, images, scripts) is content from
 # outside. It is served in a sandbox without allow-same-origin, so a script in
@@ -591,6 +631,8 @@ class DownloadManager:
             raise ValueError("Unsupported file name")
         if (LIBRARY_DIR / filename).exists():
             raise ValueError("Already installed")
+        if not storage_ok():
+            raise ValueError(STORAGE_ERROR)
         with self._lock:
             existing = self._jobs.get(filename)
             if existing and existing.status != "error":
@@ -655,6 +697,8 @@ class DownloadManager:
         if job.total and offset >= job.total:
             return  # partial file is already complete
         needed = max(job.total - offset, 0)
+        if not storage_ok():
+            raise OSError(STORAGE_ERROR)
         free = shutil.disk_usage(LIBRARY_DIR).free
         if needed + SPACE_MARGIN > free:
             raise OSError("Not enough free disk space")
@@ -724,6 +768,7 @@ def sensor_payload():
             "files": files,
             "total_size_gb": round(total / GIB, 2),
             "free_space_gb": round(shutil.disk_usage(LIBRARY_DIR).free / GIB, 1),
+            "storage_ok": storage_ok(),
             "reader_running": kiwix.running,
             "downloads": active,
             "updates": [
@@ -930,6 +975,8 @@ class UpdateChecker:
         )
         if any(j["file"] == info["new_file"] for j in downloads.snapshot()):
             return True
+        if not storage_ok():
+            return False
         free = shutil.disk_usage(LIBRARY_DIR).free
         # The old file stays until the new one is complete, so both must fit.
         if info["size"] and free < queued + info["size"] + SPACE_MARGIN:
@@ -1198,6 +1245,7 @@ def library_state():
         "reader": reader.running,
         "port": KIWIX_PORT,
         "free": shutil.disk_usage(LIBRARY_DIR).free,
+        "storage": storage_state(),
         "library": files,
         "downloads": downloads.snapshot(),
         "updates": updates.snapshot(),
@@ -1528,6 +1576,9 @@ def main():
     threading.Thread(target=updates.loop, daemon=True).start()
 
     log(f"Manager listening on port {MANAGER_PORT}, library in {LIBRARY_DIR}")
+    if REQUIRE_NETWORK_STORAGE:
+        log("Network storage is required: "
+            + ("mounted" if storage_mounted() else "NOT mounted, downloads are refused"))
     server.serve_forever()
     return 0
 

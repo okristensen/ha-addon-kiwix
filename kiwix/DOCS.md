@@ -52,6 +52,22 @@ Downloaded files live in `/share/kiwix` (available through the Samba share).
 Partial downloads are kept as `.part` files and resumed if the app restarts.
 Settings, hidden books and bookmarks are small JSON files in the same folder.
 
+### Keeping the library on a network share
+
+The files can live on another machine (a NAS or a computer with a shared folder)
+instead of on Home Assistant's own disk:
+
+1. Stop the app. In **Settings → System → Storage → Add network storage**, add a
+   storage with the name `kiwix` and the usage **Share**. Home Assistant mounts it
+   as `/share/kiwix`.
+2. Turn on **require_network_storage** on the app's Configuration tab and start
+   the app.
+
+With the option on, Opslag only downloads while the share is mounted. If the
+share is away, downloads and automatic updates are refused (the management page
+shows "Network storage is not mounted"), so nothing lands on Home Assistant's own
+disk. `sensor.kiwix_library` has a `storage_ok` attribute you can alert on.
+
 ## Dashboards
 
 The library, downloads and available updates are published as
@@ -60,5 +76,6 @@ app on a dashboard (see the repository README for both).
 
 ## Configuration
 
-There are no options. The app publishes no host port; it is reached through Home
+One option: **require_network_storage** (off by default), see *Keeping the library
+on a network share*. The app publishes no host port; it is reached through Home
 Assistant (ingress) only.

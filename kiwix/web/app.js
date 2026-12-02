@@ -5,6 +5,7 @@ const STRINGS = {
     running: "Server running",
     stopped: "Server stopped – download something to get started",
     free: "free",
+    noStorage: "Network storage is not mounted – downloads are paused",
     open: "Open Opslag",
     direct: "Direct link (port 8080)",
     downloading: "Downloading",
@@ -46,6 +47,7 @@ const STRINGS = {
     running: "Serveren kører",
     stopped: "Serveren er stoppet – hent noget for at komme i gang",
     free: "ledig",
+    noStorage: "Netværkslageret er ikke monteret – hentning er sat på pause",
     open: "Åbn Opslag",
     direct: "Direkte link (port 8080)",
     downloading: "Henter",
@@ -153,8 +155,10 @@ function applyStaticText() {
 
 // -- library & downloads --------------------------------------------------
 function renderState() {
-  $("status").textContent =
-    `${state.running ? t.running : t.stopped} · ${formatSize(state.free)} ${t.free}`;
+  const storageOk = !state.storage || state.storage.ok;
+  $("status").textContent = storageOk
+    ? `${state.running ? t.running : t.stopped} · ${formatSize(state.free)} ${t.free}`
+    : `${state.running ? t.running : t.stopped} · ${t.noStorage}`;
 
   // The reader is only reachable through Home Assistant's ingress (no published host port).
   const open = $("open");
