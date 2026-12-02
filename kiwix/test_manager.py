@@ -64,5 +64,71 @@ class PostPolicyTests(unittest.TestCase):
         self.assertEqual(manager.post_policy("/api/bookmarks", "", self.J), (0, None, None))
 
 
+
+class StorageGuardTests(unittest.TestCase):
+    URL = "https://download.kiwix.org/zim/wikipedia/wikipedia_da_all_2026-01.zim"
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._saved = (manager.LIBRARY_DIR, manager.QUEUE_FILE, manager.REQUIRE_NETWORK_STORAGE,
+                       manager.OPTIONS_FILE, manager.os.path.ismount)
+        self.addCleanup(self._restore)
+        manager.LIBRARY_DIR = manager.Path(self._tmp.name)
+        manager.QUEUE_FILE = manager.LIBRARY_DIR / ".downloads.json"
+        self.mounted = False
+        manager.os.path.ismount = lambda path: self.mounted
+
+    def _restore(self):
+        (manager.LIBRARY_DIR, manager.QUEUE_FILE, manager.REQUIRE_NETWORK_STORAGE,
+         manager.OPTIONS_FILE, manager.os.path.ismount) = self._saved
+
+    def test_option_off_never_blocks(self):
+        manager.REQUIRE_NETWORK_STORAGE = False
+        self.assertTrue(manager.storage_ok())
+        self.assertEqual(manager.storage_state(), {"required": False, "mounted": False, "ok": True})
+
+    def test_option_on_follows_the_mount(self):
+        manager.REQUIRE_NETWORK_STORAGE = True
+        self.assertFalse(manager.storage_ok())
+        self.assertEqual(manager.storage_state(), {"required": True, "mounted": False, "ok": False})
+        self.mounted = True
+        self.assertTrue(manager.storage_ok())
+        self.assertTrue(manager.storage_state()["ok"])
+
+    def test_start_is_refused_without_mount(self):
+        manager.REQUIRE_NETWORK_STORAGE = True
+        queue = manager.DownloadManager()
+        with self.assertRaises(ValueError) as caught:
+            queue.start(self.URL, 1000)
+        self.assertEqual(str(caught.exception), manager.STORAGE_ERROR)
+        self.assertEqual(queue.snapshot(), [])
+
+    def test_download_is_refused_without_mount(self):
+        manager.REQUIRE_NETWORK_STORAGE = True
+        job = manager.Job(self.URL, "wikipedia_da_all_2026-01.zim", 1000)
+        part = manager.LIBRARY_DIR / "wikipedia_da_all_2026-01.zim.part"
+        with self.assertRaises(OSError) as caught:
+            manager.DownloadManager()._download(job, part)
+        self.assertEqual(str(caught.exception), manager.STORAGE_ERROR)
+        self.assertFalse(part.exists())
+
+    def test_auto_update_waits_without_mount(self):
+        manager.REQUIRE_NETWORK_STORAGE = True
+        info = {"file": "a_2025-01.zim", "new_file": "a_2026-01.zim", "size": 10, "title": "A"}
+        self.assertFalse(manager.updates._try_start(info))
+
+    def test_options_file(self):
+        path = manager.LIBRARY_DIR / "options.json"
+        manager.OPTIONS_FILE = path
+        self.assertEqual(manager.load_options(), {})
+        path.write_text("not json")
+        self.assertEqual(manager.load_options(), {})
+        path.write_text("[1]")
+        self.assertEqual(manager.load_options(), {})
+        path.write_text('{"require_network_storage": true}')
+        self.assertIs(manager.load_options().get("require_network_storage"), True)
+
 if __name__ == "__main__":
     unittest.main()
