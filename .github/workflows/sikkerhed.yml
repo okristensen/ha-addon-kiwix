@@ -1,0 +1,47 @@
+# Sikkerhedstjek af det, en PR tilføjer: hemmeligheder, nye tabeller uden RLS, åbne skrivepolitikker og usikre workflows.
+# Scriptet køres i den udgave, der ligger på basisgrenen, så en PR ikke kan slå sit eget tjek fra.
+name: Sikkerhed
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sikkerhed-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sikkerhed:
+    name: Sikkerhed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sikkerhedstjek
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+          BASE_BRANCH: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
+        run: |
+          # Brug scriptet fra basisgrenen, hvis det findes dér; ellers PR'ens eget (første gang).
+          if git show "origin/$BASE_BRANCH:scripts/sikkerhedstjek.mjs" > "$RUNNER_TEMP/sikkerhedstjek.mjs" 2>/dev/null; then
+            node "$RUNNER_TEMP/sikkerhedstjek.mjs" --base "$BASE"
+          else
+            node scripts/sikkerhedstjek.mjs --base "$BASE"
+          fi
+      - name: Kendte huller i afhængigheder (kun til orientering)
+        continue-on-error: true
+        run: |
+          # Stopper ikke PR'en: en ny advisory skal ikke blokere urelaterede ændringer. Det ugentlige review følger op.
+          for lock in $(git ls-files 'package-lock.json' '*/package-lock.json' | grep -v node_modules); do
+            dir=$(dirname "$lock")
+            echo "::group::npm audit i $dir"
+            (cd "$dir" && npm audit --omit=dev --audit-level=high) || echo "::warning::npm audit fandt kendte huller i $dir (høj eller kritisk)"
+            echo "::endgroup::"
+          done

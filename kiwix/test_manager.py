@@ -130,5 +130,36 @@ class StorageGuardTests(unittest.TestCase):
         path.write_text('{"require_network_storage": true}')
         self.assertIs(manager.load_options().get("require_network_storage"), True)
 
+class ChecksumTests(unittest.TestCase):
+    URL = "https://download.kiwix.org/zim/wikipedia/a_2026-01.zim"
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.part = manager.Path(self._tmp.name) / "a_2026-01.zim.part"
+        self.part.write_bytes(b"zim data")
+        self.job = manager.Job(self.URL, "a_2026-01.zim", 8)
+        self._saved = manager.published_sha256
+        self.addCleanup(lambda: setattr(manager, "published_sha256", self._saved))
+
+    def test_match_keeps_the_file(self):
+        import hashlib
+        manager.published_sha256 = lambda url: hashlib.sha256(b"zim data").hexdigest()
+        manager.verify_sha256(self.job, self.part)
+        self.assertTrue(self.part.exists())
+
+    def test_mismatch_discards_the_file(self):
+        manager.published_sha256 = lambda url: "0" * 64
+        with self.assertRaises(OSError):
+            manager.verify_sha256(self.job, self.part)
+        self.assertFalse(self.part.exists())
+
+    def test_missing_checksum_is_accepted(self):
+        manager.published_sha256 = lambda url: None
+        manager.verify_sha256(self.job, self.part)
+        self.assertTrue(self.part.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
