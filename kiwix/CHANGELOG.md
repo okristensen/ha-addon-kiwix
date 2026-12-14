@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.1
+
+Security hardening:
+
+- The extra kiwix-serve instance on port 8080 inside the container is gone, and `EXPOSE 8080` is removed. The reader's kiwix-serve now listens on 127.0.0.1 only; it is reached through the app's own proxy.
+- Downloaded ZIM files are checked against the `.sha256` file Kiwix publishes next to them. A mismatch discards the download; if no checksum is published, the download is accepted as before.
+- `sensor.kiwix_library` attribute `reader_running` and the status line now follow the reader instance, which starts when the app is first opened after a restart.
+
 ## 1.13.0
 
 - New option **require_network_storage** (off by default). Turn it on when the library lives on a network share: add Home Assistant network storage of the type *Share* named `kiwix`, so it is mounted as `/share/kiwix`. If the share is not mounted, new downloads and automatic updates are refused instead of filling Home Assistant's own disk, and the management page says so.

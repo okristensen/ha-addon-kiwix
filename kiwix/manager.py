@@ -15,6 +15,7 @@ Runs five things in one small process (standard library only):
 """
 
 import base64
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -46,7 +47,6 @@ CATALOG_URL = os.environ.get(
 )
 DOWNLOAD_HOST = os.environ.get("KIWIX_DOWNLOAD_HOST", "download.kiwix.org")
 KIWIX_SERVE = os.environ.get("KIWIX_SERVE_BIN", "/usr/local/bin/kiwix-serve")
-KIWIX_PORT = int(os.environ.get("KIWIX_PORT", "8080"))
 READER_PORT = int(os.environ.get("KIWIX_READER_PORT", "8081"))
 MANAGER_PORT = int(os.environ.get("MANAGER_PORT", "8099"))
 # Home Assistant's ingress gateway; only it (and localhost) may reach the UI.
@@ -234,7 +234,8 @@ class KiwixServer:
         if not files:
             log(f"{self.name}: no ZIM files yet - kiwix-serve not started")
             return
-        command = [KIWIX_SERVE, f"--port={self.port}"]
+        # Only the manager's reader proxy talks to kiwix-serve, so it listens on loopback only.
+        command = [KIWIX_SERVE, "--address=127.0.0.1", f"--port={self.port}"]
         if self.root:
             command.append(f"--urlRootLocation={self.root}")
         log(f"{self.name}: starting kiwix-serve with {len(files)} ZIM file(s)")
@@ -251,9 +252,8 @@ class KiwixServer:
         self._proc = None
 
 
-kiwix = KiwixServer("direct", KIWIX_PORT)
 reader = KiwixServer("ingress", READER_PORT, needs_root=True)
-SERVERS = (kiwix, reader)
+SERVERS = (reader,)
 
 
 def restart_servers():
@@ -670,6 +670,8 @@ class DownloadManager:
             publish_sensor()
             try:
                 self._download(job, part)
+                if not job.cancel.is_set():
+                    verify_sha256(job, part)
             except Exception as error:  # noqa: BLE001 - report any failure in the UI
                 job.status = "error"
                 job.error = str(error)
@@ -725,6 +727,43 @@ class DownloadManager:
                     job.done += len(chunk)
 
 
+def published_sha256(url):
+    """The checksum Kiwix publishes next to a ZIM file (``<url>.sha256``), or None."""
+    try:
+        request = urllib.request.Request(url + ".sha256", headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            text = response.read(4096).decode("ascii", "replace")
+    except (OSError, ValueError):
+        return None
+    match = re.match(r"\s*([0-9a-fA-F]{64})(\s|$)", text)
+    return match.group(1).lower() if match else None
+
+
+def verify_sha256(job, part):
+    """Refuse a finished download whose checksum differs from the published one.
+
+    A missing checksum file is not an error (the book is installed as before);
+    a mismatch deletes the partial file and fails the job.
+    """
+    expected = published_sha256(job.url)
+    if expected is None:
+        log(f"No published checksum for {job.file} - not verified")
+        return
+    digest = hashlib.sha256()
+    with open(part, "rb") as handle:
+        while True:
+            if job.cancel.is_set():
+                return
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+    if digest.hexdigest() != expected:
+        part.unlink(missing_ok=True)
+        raise OSError("Checksum mismatch - the download was discarded")
+    log(f"Checksum verified for {job.file}")
+
+
 downloads = DownloadManager()
 
 
@@ -738,7 +777,7 @@ def sensor_payload():
     """Build the ``sensor.kiwix_library`` state: ZIM count plus details."""
     files = []
     total = 0
-    for path in kiwix.zim_files():
+    for path in KiwixServer.zim_files():
         size = path.stat().st_size
         total += size
         match = ZIM_NAME_RE.fullmatch(path.name)
@@ -769,7 +808,7 @@ def sensor_payload():
             "total_size_gb": round(total / GIB, 2),
             "free_space_gb": round(shutil.disk_usage(LIBRARY_DIR).free / GIB, 1),
             "storage_ok": storage_ok(),
-            "reader_running": kiwix.running,
+            "reader_running": reader.running,
             "downloads": active,
             "updates": [
                 {"file": i["file"], "new_file": i["new_file"], "title": i["title"],
@@ -896,7 +935,7 @@ class UpdateChecker:
 
     # -- checking ---------------------------------------------------------
     def snapshot(self):
-        local = {path.name for path in kiwix.zim_files()}
+        local = {path.name for path in KiwixServer.zim_files()}
         with self._lock:
             items = [dict(info) for name, info in self.available.items() if name in local]
         return {
@@ -914,7 +953,7 @@ class UpdateChecker:
         self.running = True
         found, error = {}, ""
         try:
-            local = [path.name for path in kiwix.zim_files()]
+            local = [path.name for path in KiwixServer.zim_files()]
             installed = set(local)
             for name in local:
                 base, _date = split_zim_name(name)
@@ -1236,14 +1275,13 @@ def change_bookmark(user, action, book, path, title):
 def library_state():
     files = []
     hidden = hidden_books()
-    for path in kiwix.zim_files():
+    for path in KiwixServer.zim_files():
         info = path.stat()
         files.append({"file": path.name, "size": info.st_size, "mtime": int(info.st_mtime),
                       "hidden": path.name in hidden})
     return {
-        "running": kiwix.running,
+        "running": reader.running,
         "reader": reader.running,
-        "port": KIWIX_PORT,
         "free": shutil.disk_usage(LIBRARY_DIR).free,
         "storage": storage_state(),
         "library": files,

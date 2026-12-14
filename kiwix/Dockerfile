@@ -9,5 +9,5 @@ WORKDIR /app
 COPY manager.py ./
 COPY web ./web
 
-EXPOSE 8080 8099
+EXPOSE 8099
 ENTRYPOINT ["/usr/bin/dumb-init", "--", "python3", "-u", "/app/manager.py"]
