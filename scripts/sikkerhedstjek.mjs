@@ -5,6 +5,8 @@
 //   A) hemmeligheder i tilføjede linjer
 //   B) databasen: nye tabeller uden RLS, slået RLS fra, åbne skrivepolitikker, security definer
 //   C) workflows: pull_request_target og actions, der ikke er låst til en SHA
+//   D) agent-fælder (orm-kampagnen "AI Hulud", dec. 2026): .github/setup.js, og .claude/.gemini settings med hooks
+//      (D ser på hele træet i HEAD, ikke kun på tilføjede linjer)
 //
 // Brug:  node scripts/sikkerhedstjek.mjs [--base <ref>]
 // Afslutningskode: 0 = ok (evt. advarsler), 1 = fejl fundet, 2 = tjekket kunne ikke køre.
@@ -489,6 +491,31 @@ function tjekWorkflows(filer) {
   }
 }
 
+// ---------- Tjek D: agent-fælder ----------
+
+// Orm-kampagnen "AI Hulud" lægger .github/setup.js og en SessionStart-hook i .claude/settings.json eller
+// .gemini/settings.json, så en kodeagent kører den ved start. Ingen af delene hører hjemme i Oles repoer.
+function tjekAgentFaelder() {
+  const ud = git(['ls-tree', '-r', '--name-only', '-z', 'HEAD'], { tilladFejl: true });
+  if (ud === null) return;
+  for (const fil of ud.split('\0').filter(Boolean)) {
+    if (/(^|\/)\.github\/setup\.js$/.test(fil)) {
+      meld('FEJL', fil, 1, 'agent-fælde', '.github/setup.js hører ikke hjemme her (orm-kampagnen "AI Hulud")');
+      continue;
+    }
+    if (!/(^|\/)\.(claude|gemini)\/settings(\.local)?\.json$/.test(fil)) continue;
+    const indhold = git(['show', `HEAD:${fil}`], { tilladFejl: true }) ?? '';
+    let harHooks;
+    try {
+      const j = JSON.parse(indhold);
+      harHooks = j !== null && typeof j === 'object' && Object.prototype.hasOwnProperty.call(j, 'hooks');
+    } catch {
+      harHooks = /"hooks"/.test(indhold); // kan ikke læses som JSON: vær forsigtig
+    }
+    if (harHooks) meld('FEJL', fil, 1, 'agent-fælde', `${fil} indeholder "hooks", som kører kode, når en kodeagent starter`);
+  }
+}
+
 // ---------- undtagelser ----------
 
 function anvendUndtagelser(filer) {
@@ -526,6 +553,7 @@ function main() {
   tjekHemmeligheder(filer);
   tjekSql(sqlFiler);
   tjekWorkflows(filer);
+  tjekAgentFaelder();
   anvendUndtagelser(filer);
 
   const aktive = fund.filter((f) => !f.undtaget);
