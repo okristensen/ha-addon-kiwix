@@ -58,6 +58,41 @@ class KiwixAppCard extends HTMLElement {
     return response && "result" in response && "data" in response ? response.data : response;
   }
 
+  // Home Assistant's own ingress commands (they check that the user may open the app's panel);
+  // the generic Supervisor API is the fallback for older Home Assistant versions.
+  async _ws(message) {
+    const response = await this._hass.callWS(message);
+    return response && "result" in response && "data" in response ? response.data : response;
+  }
+
+  async _ingressInfo(slug) {
+    try {
+      const info = await this._ws({ type: "supervisor/ingress/info", slug });
+      if (info && info.ingress_url) return info;
+    } catch (error) {
+      /* fall back below */
+    }
+    return this._api(`/addons/${slug}/info`);
+  }
+
+  async _newSession(slug) {
+    try {
+      const result = await this._ws({ type: "supervisor/ingress/session", slug });
+      if (result && result.session) return result.session;
+    } catch (error) {
+      /* fall back below */
+    }
+    return (await this._api("/ingress/session", "post")).session;
+  }
+
+  async _validate(session) {
+    try {
+      await this._ws({ type: "supervisor/ingress/validate_session", session });
+    } catch (error) {
+      await this._api("/ingress/validate_session", "post", { session });
+    }
+  }
+
   async _findSlug() {
     if (this._config.app) return this._config.app;
     const { addons } = await this._api("/addons");
@@ -70,16 +105,19 @@ class KiwixAppCard extends HTMLElement {
     this._render("");
     try {
       const slug = await this._findSlug();
-      const info = await this._api(`/addons/${slug}/info`);
+      const info = await this._ingressInfo(slug);
       if (!info.ingress_url) throw new Error("the app has no ingress page");
 
-      const { session } = await this._api("/ingress/session", "post");
+      let session = await this._newSession(slug);
       this._setCookie(session);
       // Keep the session alive for as long as the card is on screen.
       this._timer = setInterval(() => {
-        this._api("/ingress/validate_session", "post", { session }).catch(() => {
-          this._api("/ingress/session", "post")
-            .then((fresh) => this._setCookie(fresh.session))
+        this._validate(session).catch(() => {
+          this._newSession(slug)
+            .then((fresh) => {
+              session = fresh;
+              this._setCookie(fresh);
+            })
             .catch(() => {});
         });
       }, 5 * 60 * 1000);
